@@ -19,7 +19,7 @@
 
 - [x] Render puzzle board and reference frame
 - [x] Implement piece drag interaction
-- [ ] Implement piece rotation toggle and controls
+- [x] Implement piece rotation toggle and controls
 - [x] Implement snap-to-correct-position logic
 - [x] Detect completion and show game result
 

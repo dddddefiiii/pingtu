@@ -25,10 +25,13 @@ export type PuzzlePiece = {
   id: string;
   row: number;
   col: number;
+  groupId: string;
   x: number;
   y: number;
   correctX: number;
   correctY: number;
+  rotation: number;
+  correctRotation: number;
   width: number;
   height: number;
   path: string;

@@ -1,5 +1,14 @@
 import { ChangeEvent, PointerEvent, useMemo, useRef, useState } from "react";
-import { createPuzzleState, getBoardMetrics, shouldSnap, snapPiece } from "./lib/puzzle";
+import {
+  createPuzzleState,
+  getBoardMetrics,
+  getPieceGroup,
+  isPuzzleComplete,
+  mergeTouchingGroups,
+  movePieceGroup,
+  rotatePiece,
+  snapGroupToBoard,
+} from "./lib/puzzle";
 import type { PuzzleImage, PuzzlePiece, PuzzleState } from "./types";
 
 type ActiveDrag = {
@@ -46,6 +55,7 @@ export default function App() {
   const [activeDrag, setActiveDrag] = useState<ActiveDrag | null>(null);
   const [selectedPieceId, setSelectedPieceId] = useState<string | null>(null);
   const [status, setStatus] = useState("Upload an image to generate an irregular puzzle.");
+  const [showCompleteModal, setShowCompleteModal] = useState(false);
 
   const completion = useMemo(() => {
     if (!puzzle) {
@@ -55,6 +65,14 @@ export default function App() {
     const locked = puzzle.pieces.filter((piece) => piece.locked).length;
     return Math.round((locked / puzzle.pieces.length) * 100);
   }, [puzzle]);
+
+  const selectedPiece = useMemo(() => {
+    if (!puzzle || !selectedPieceId) {
+      return null;
+    }
+
+    return puzzle.pieces.find((piece) => piece.id === selectedPieceId) ?? null;
+  }, [puzzle, selectedPieceId]);
 
   async function handleUpload(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -69,24 +87,20 @@ export default function App() {
       const nextPuzzle = createPuzzleState(image, rows, cols);
       setPuzzle(nextPuzzle);
       setSelectedPieceId(null);
-      setStatus("Puzzle generated. Drag pieces into the center board to rebuild the image.");
+      setShowCompleteModal(false);
+      setStatus("Puzzle generated. Drag pieces into the board, then rotate them until they align.");
     } catch {
       setStatus("Image import failed. Try a PNG or JPG file.");
     }
   }
 
-  function updatePiece(pieceId: string, updater: (piece: PuzzlePiece) => PuzzlePiece) {
+  function updatePuzzle(updater: (current: PuzzleState) => PuzzleState) {
     setPuzzle((current) => {
       if (!current) {
         return current;
       }
 
-      return {
-        ...current,
-        pieces: current.pieces.map((piece) =>
-          piece.id === pieceId ? updater(piece) : piece,
-        ),
-      };
+      return updater(current);
     });
   }
 
@@ -114,10 +128,9 @@ export default function App() {
     const nextX = event.clientX - rect.left - activeDrag.offsetX;
     const nextY = event.clientY - rect.top - activeDrag.offsetY;
 
-    updatePiece(activeDrag.pieceId, (piece) => ({
-      ...piece,
-      x: Math.min(Math.max(nextX, 0), metrics.width - piece.bounds.width),
-      y: Math.min(Math.max(nextY, 0), metrics.height - piece.bounds.height),
+    updatePuzzle((current) => ({
+      ...current,
+      pieces: movePieceGroup(current.pieces, activeDrag.pieceId, nextX, nextY),
     }));
   }
 
@@ -130,40 +143,95 @@ export default function App() {
     setActiveDrag(null);
     event.currentTarget.releasePointerCapture(event.pointerId);
 
-    updatePiece(pieceId, (piece) => {
-      const nextPiece = shouldSnap(piece) ? snapPiece(piece) : piece;
-      return nextPiece;
+    updatePuzzle((current) => {
+      const merged = mergeTouchingGroups(current.pieces, pieceId);
+      const snapped = snapGroupToBoard(merged, pieceId);
+
+      if (isPuzzleComplete(snapped)) {
+        setStatus("Complete. Every piece is matched and locked into the final image.");
+        setShowCompleteModal(true);
+      } else if (snapped !== merged) {
+        setStatus("Group snapped into the board.");
+      } else if (merged !== current.pieces) {
+        const groupSize = getPieceGroup(merged, pieceId).length;
+        setStatus(`Pieces merged into a group of ${groupSize}.`);
+      }
+
+      return {
+        ...current,
+        pieces: snapped,
+      };
+    });
+  }
+
+  function handleRotateSelected() {
+    if (!selectedPieceId) {
+      setStatus("Select a piece first, then rotate it.");
+      return;
+    }
+
+    let rotated = false;
+
+    updatePuzzle((current) => {
+      const group = getPieceGroup(current.pieces, selectedPieceId);
+      if (group.length !== 1 || group[0]?.locked) {
+        setStatus("Only a single loose piece can be rotated.");
+        return current;
+      }
+
+      return {
+        ...current,
+        pieces: current.pieces.map((piece) => {
+          if (piece.id !== selectedPieceId) {
+            return piece;
+          }
+
+          rotated = true;
+          return rotatePiece(piece);
+        }),
+      };
     });
 
-    setTimeout(() => {
-      setPuzzle((current) => {
-        if (!current) {
-          return current;
-        }
-
-        const finished = current.pieces.every((piece) => piece.locked);
-        if (finished) {
-          setStatus("Complete. Every piece is back in place.");
-        }
-        return current;
-      });
-    }, 0);
+    if (rotated) {
+      setStatus("Piece rotated. Snap requires both the correct position and the correct angle.");
+    }
   }
 
   const pieces = puzzle
     ? [...puzzle.pieces].sort((a, b) => {
+        if (a.groupId === b.groupId) {
+          return a.id.localeCompare(b.id);
+        }
+        if (selectedPieceId && a.groupId === selectedPiece?.groupId) {
+          return 1;
+        }
+        if (selectedPieceId && b.groupId === selectedPiece?.groupId) {
+          return -1;
+        }
         if (a.locked !== b.locked) {
           return a.locked ? -1 : 1;
         }
-        if (selectedPieceId === a.id) {
-          return 1;
-        }
-        if (selectedPieceId === b.id) {
-          return -1;
-        }
-        return a.id.localeCompare(b.id);
+        return a.groupId.localeCompare(b.groupId);
       })
     : [];
+
+  const canRotateSelected = selectedPiece
+    ? getPieceGroup(puzzle?.pieces ?? [], selectedPiece.id).length === 1 && !selectedPiece.locked
+    : false;
+
+  function handleRestartGame() {
+    if (!puzzle) {
+      setShowCompleteModal(false);
+      return;
+    }
+
+    const nextPuzzle = createPuzzleState(puzzle.image, rows, cols);
+    setPuzzle(nextPuzzle);
+    setSelectedPieceId(null);
+    setActiveDrag(null);
+    setShowCompleteModal(false);
+    setStatus("New puzzle generated. Drag pieces into the board, then rotate them until they align.");
+  }
 
   return (
     <main className="layout">
@@ -172,7 +240,7 @@ export default function App() {
         <h1>Upload an image. Rebuild it from irregular pieces.</h1>
         <p className="intro">
           This prototype already supports local image upload, jigsaw-like irregular
-          slicing, random shuffling, and drag-to-snap gameplay.
+          slicing, random shuffling, 90-degree rotation, and drag-to-snap gameplay.
         </p>
 
         <label className="field">
@@ -204,6 +272,11 @@ export default function App() {
             />
             <strong>{cols}</strong>
           </label>
+        </div>
+
+        <div className="controls">
+          <p className="hint">Tip: neighbor pieces now merge into movable groups when their relative position matches.</p>
+          <p className="hint">Rotation is available only before a piece joins a group.</p>
         </div>
 
         <div className="status-card">
@@ -246,11 +319,11 @@ export default function App() {
               <button
                 key={piece.id}
                 type="button"
-                className={`piece ${piece.locked ? "is-locked" : ""}`}
+                className={`piece ${piece.locked ? "is-locked" : ""} ${selectedPiece?.groupId === piece.groupId ? "is-selected" : ""}`}
                 style={{
                   width: piece.bounds.width,
                   height: piece.bounds.height,
-                  transform: `translate(${piece.x}px, ${piece.y}px)`,
+                  transform: `translate(${piece.x}px, ${piece.y}px) rotate(${piece.rotation}deg)`,
                 }}
                 onPointerDown={(event) => handlePointerDown(event, piece)}
                 onPointerMove={handlePointerMove}
@@ -280,8 +353,37 @@ export default function App() {
                 </svg>
               </button>
             ))}
+
+          {selectedPiece && canRotateSelected ? (
+            <button
+              type="button"
+              className="piece-rotate-button"
+              style={{
+                left: Math.min(selectedPiece.x + selectedPiece.bounds.width + 10, metrics.width - 118),
+                top: Math.max(selectedPiece.y - 12, 12),
+              }}
+              onClick={handleRotateSelected}
+            >
+              Rotate 90°
+            </button>
+          ) : null}
         </div>
       </section>
+
+      {showCompleteModal ? (
+        <div className="modal-backdrop">
+          <div className="modal-card">
+            <p className="eyebrow">Puzzle Complete</p>
+            <h2>You finished the puzzle.</h2>
+            <p className="modal-copy">
+              Click confirm to reshuffle the current image and start a new round.
+            </p>
+            <button type="button" className="modal-button" onClick={handleRestartGame}>
+              Confirm
+            </button>
+          </div>
+        </div>
+      ) : null}
     </main>
   );
 }

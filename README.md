@@ -27,3 +27,10 @@ Users upload an image, the app slices it into irregular puzzle pieces, shuffles 
 npm install
 npm run dev
 ```
+
+## Deployment
+
+This project is configured for GitHub Pages deployment through GitHub Actions.
+
+- Repository: `dddddefiiii/pingtu`
+- Expected Pages URL: `https://dddddefiiii.github.io/pingtu/`
